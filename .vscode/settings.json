@@ -1,0 +1,14 @@
+{
+  "files.exclude": {
+    "**/.pixi": true,
+    // "**/build": true
+  },
+  "files.watcherExclude": {
+    "**/.pixi/**": true,
+    "**/build/**": true
+  },
+  "search.exclude": {
+    "**/.pixi": true,
+    "**/build": true
+  }
+}

@@ -1,0 +1,70 @@
+[workspace]
+name = "lfs-builds"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+requires-pixi = ">=0.66.0"
+
+[dependencies]
+ bash = "*"
+ ccache = "*"
+ coreutils = "*"
+ pixi-pack = "*"
+ python = "*"
+ py-rattler = "*"
+ rpm-tools = "*"
+ rattler-build = "*"
+ rattler-index = "*"
+
+[tasks.info]
+cmd = "bash scripts/info.sh"
+description = "No args. Show repo-local build and packaging paths"
+
+[tasks.index]
+cmd = "bash scripts/index.sh{% if target %} {{ target }}{% endif %}"
+args = [{ arg = "target", default = "" }]
+description = "Args: optional target. ''=local channel, /path=filesystem channel, s3://bucket/channel=S3 channel. Use after manual channel changes or for S3; extra backend flags after --"
+
+
+
+[tasks.e2e]
+cmd = "bash scripts/pipeline.sh e2e"
+description = "Args: optional --no-clean-prefix. Run the full local packaging flow: cached build, staged prefix, cleaned runtime prefix, AppImage, native Linux packages, and Flatpak"
+
+
+[tasks.build]
+cmd = "bash scripts/build.sh standard"
+description = "Args: extra rattler-build flags after --. Build into build/rattler_build_outputs/"
+
+[tasks.build_w_cache]
+cmd = "bash scripts/build.sh cache"
+description = "Args: extra rattler-build flags after --. Build with ccache and --no-build-id"
+
+
+[tasks.stage_prefix]
+ cmd = "bash scripts/stage_prefix.sh{% if target_dir %} {{ target_dir }}{% endif %}"
+ args = [{ arg = "target_dir", default = "" }]
+ description = "Args: optional target_dir. Default=build/stage/prefix. Install the newest built app package directly into a normal prefix with py-rattler"
+
+[tasks.bundle_prep]
+cmd = "bash scripts/pipeline.sh bundle_prep"
+description = "Args: optional --no-clean-prefix. Build with cache, stage the installed app files, then prepare the cleaned runtime prefix"
+
+[tasks.cleanup_runtime_prefix]
+cmd = "bash scripts/cleanup_runtime_prefix.sh"
+description = "No args. Rebuild build/stage/runtime-prefix from build/stage/prefix using the shared cleanup rules"
+
+[tasks.pack_env]
+cmd = "bash scripts/pack_env.sh"
+description = "No args. Pixi-pack environment tarball (outside the verified CUDA flow)"
+
+[tasks.build_appimage]
+cmd = "bash scripts/package_target.sh appimage"
+description = "Args: optional --no-clean-prefix. Build an AppImage from the staged prefix, using the cleaned runtime prefix by default"
+
+[tasks.build_native_linux]
+cmd = "bash scripts/package_target.sh native-linux"
+description = "Args: optional --no-clean-prefix. Build .deb/.rpm packages with nfpm from the cleaned runtime prefix and add the true Arch package when makepkg is available"
+
+[tasks.build_flatpak]
+cmd = "bash scripts/package_target.sh flatpak"
+description = "Args: optional --no-clean-prefix. Build Flatpak bundle from the cleaned runtime prefix"

@@ -1,0 +1,26 @@
+Subject: Export Dear ImGui backend sources for external consumers
+
+LichtFeld Studio compiles the SDL3 and OpenGL3 backend sources in its own
+target so the fallback SDK does not own SDL or OpenGL linkage. Install those
+backend files into share/imgui-backends for the main build to consume.
+
+diff --git a/ports/imgui/portfile.cmake b/ports/imgui/portfile.cmake
+index d7d92986f..794440a29 100644
+--- a/ports/imgui/portfile.cmake
++++ b/ports/imgui/portfile.cmake
+@@ -87,6 +87,15 @@ vcpkg_cmake_configure(
+ 
+ vcpkg_cmake_install()
+ 
++file(INSTALL
++    "${SOURCE_PATH}/backends/imgui_impl_sdl3.cpp"
++    "${SOURCE_PATH}/backends/imgui_impl_sdl3.h"
++    "${SOURCE_PATH}/backends/imgui_impl_opengl3.cpp"
++    "${SOURCE_PATH}/backends/imgui_impl_opengl3.h"
++    "${SOURCE_PATH}/backends/imgui_impl_opengl3_loader.h"
++    DESTINATION "${CURRENT_PACKAGES_DIR}/share/imgui-backends"
++)
++
+ if ("freetype" IN_LIST FEATURES)
+     vcpkg_replace_string("${CURRENT_PACKAGES_DIR}/include/imconfig.h" "//#define IMGUI_ENABLE_FREETYPE\n" "#define IMGUI_ENABLE_FREETYPE\n")
+ endif()

@@ -1,0 +1,214 @@
+Subject: Add explicit conda and fallback SDK build controls
+
+Keep the normal dependency graph on conda-forge while allowing a small packaged
+fallback SDK for the vendored GUI stack. This also replaces hardcoded CPU and
+CUDA build behavior with explicit cache variables so the recipe can control
+host tuning, AVX2, and CUDA archs without rewriting sources in build.sh.
+
+The fallback GUI configs still expect shared dependency targets such as
+ZLIB::ZLIB and PNG::PNG to exist, so resolve those from the main environment
+before packages like Freetype and RmlUi are loaded.
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 669ce793..ff95599f 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,9 +6,15 @@
+ set(RAW_VCPKG_PATH $ENV{VCPKG_ROOT})
+ file(TO_CMAKE_PATH "${RAW_VCPKG_PATH}" VCPKG_ROOT)
+ 
+-if ("${CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
++option(LFS_USE_VCPKG "Enable upstream vcpkg toolchain auto-discovery" OFF)
++
++if(LFS_USE_VCPKG AND "${CMAKE_TOOLCHAIN_FILE}" STREQUAL "" AND
++   DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL "" AND
++   EXISTS "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+     message(STATUS "user didn't specify CMAKE_TOOLCHAIN_FILE manually, so let's use default -> ${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+     set(CMAKE_TOOLCHAIN_FILE "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
++elseif(LFS_USE_VCPKG AND "${CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
++    message(STATUS "LFS_USE_VCPKG is ON, but VCPKG_ROOT is not usable. Continuing without vcpkg toolchain")
+ endif()
+ 
+ cmake_minimum_required(VERSION 3.30)
+@@ -77,11 +83,16 @@ file(WRITE "${CMAKE_BINARY_DIR}/include/git_version.h"
+ 
+ # Setup
+ get_filename_component(PROJ_ROOT_DIR "${CMAKE_CURRENT_SOURCE_DIR}" ABSOLUTE)
++set(LFS_VCPKG_ROOT "" CACHE PATH "Optional fallback SDK root for dependencies packaged outside the main prefix")
+ 
+ option(ENABLE_CUDA_GL_INTEROP "Enable CUDA-OpenGL interoperability" ON)
+ option(BUILD_TESTS "Build tests" OFF)
+ option(BUILD_UNICODE_TEST_ONLY "Build only Unicode path test (no CUDA)" OFF)
+ option(ENABLE_ALLOCATION_PROFILING "Enable tensor allocation profiling" OFF)
++option(LFS_ENABLE_NATIVE_CPU_OPTIMIZATIONS "Enable host-specific CPU tuning flags" OFF)
++option(LFS_ENABLE_AVX2 "Enable AVX2/FMA code paths when supported" ON)
++set(LFS_MANUAL_TORCH_CUDA_ARCH_LIST "" CACHE STRING "Optional explicit TORCH_CUDA_ARCH_LIST override")
++set(LFS_MANUAL_CMAKE_CUDA_ARCHITECTURES "" CACHE STRING "Optional explicit CMAKE_CUDA_ARCHITECTURES override")
+ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ 
+ # Debug options
+@@ -206,7 +217,16 @@ if(DEFINED TORCH_CUDA_ARCH_LIST)
+     unset(TORCH_CUDA_ARCH_LIST CACHE)
+ endif()
+ 
+-if(BUILD_CUDA_PTX_ONLY)
++if((LFS_MANUAL_TORCH_CUDA_ARCH_LIST AND NOT LFS_MANUAL_CMAKE_CUDA_ARCHITECTURES) OR
++   (LFS_MANUAL_CMAKE_CUDA_ARCHITECTURES AND NOT LFS_MANUAL_TORCH_CUDA_ARCH_LIST))
++    message(FATAL_ERROR "LFS_MANUAL_TORCH_CUDA_ARCH_LIST and LFS_MANUAL_CMAKE_CUDA_ARCHITECTURES must be set together")
++endif()
++
++if(LFS_MANUAL_TORCH_CUDA_ARCH_LIST)
++    set(TORCH_CUDA_ARCH_LIST "${LFS_MANUAL_TORCH_CUDA_ARCH_LIST}" CACHE STRING "" FORCE)
++    set(LichtFeld-Studio_CUDA_ARCH "${LFS_MANUAL_CMAKE_CUDA_ARCHITECTURES}")
++    message(STATUS "CUDA: manual (${TORCH_CUDA_ARCH_LIST})")
++elseif(BUILD_CUDA_PTX_ONLY)
+     # PTX-only: JIT compile at runtime, smaller binary
+     if(NOT BUILD_CUDA_MIN_SM MATCHES "^[0-9]+$")
+         message(FATAL_ERROR "BUILD_CUDA_MIN_SM must be an integer (70, 75, 86, 90, ...)")
+@@ -263,9 +283,17 @@ endif()
+ 
+ message(STATUS "CUDA Toolkit ${CUDAToolkit_VERSION} found at ${CUDAToolkit_TARGET_DIR}")
+ 
++if(LFS_VCPKG_ROOT)
++    if(NOT EXISTS "${LFS_VCPKG_ROOT}/include" OR NOT EXISTS "${LFS_VCPKG_ROOT}/lib")
++        message(FATAL_ERROR "LFS_VCPKG_ROOT must point to a populated fallback SDK")
++    endif()
++    list(APPEND CMAKE_PREFIX_PATH "${LFS_VCPKG_ROOT}")
++endif()
++
+ # Find packages
+ find_package(TBB REQUIRED)
+ find_package(Threads REQUIRED)
++find_package(ZLIB REQUIRED)
+ find_package(OpenGL REQUIRED)
+ find_package(glad REQUIRED)
+ find_package(SDL3 REQUIRED)
+@@ -277,6 +305,7 @@ find_package(nfd CONFIG REQUIRED)
+ find_package(nlohmann_json REQUIRED)
+ find_package(args REQUIRED)
+ find_package(spdlog REQUIRED)
++find_package(PNG REQUIRED)
+ find_package(Freetype REQUIRED)
+ find_package(WebP REQUIRED)
+ find_package(LibArchive REQUIRED)
+@@ -837,6 +866,12 @@ install(TARGETS lfs_visualizer
+     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+ )
++if(TARGET lfs_rmlui)
++    install(TARGETS lfs_rmlui
++        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
++        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
++    )
++endif()
+ install(TARGETS lfs_mcp
+     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+diff --git a/external/CMakeLists.txt b/external/CMakeLists.txt
+index 6379100a..18b6fcd5 100644
+--- a/external/CMakeLists.txt
++++ b/external/CMakeLists.txt
+@@ -35,14 +35,16 @@ find_package(Boost REQUIRED)
+ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/nvImageCodec/CMakeLists.txt")
+     message(STATUS "Adding nvImageCodec")
+-    if(DEFINED DETECTED_COMPUTE_CAP)
++    if(LichtFeld-Studio_CUDA_ARCH)
++        set(_nvimgcodec_archs "${LichtFeld-Studio_CUDA_ARCH}")
++        string(REPLACE "-real" "" _nvimgcodec_archs "${_nvimgcodec_archs}")
++        string(REPLACE "-virtual" "" _nvimgcodec_archs "${_nvimgcodec_archs}")
++        list(REMOVE_DUPLICATES _nvimgcodec_archs)
++        set(CUDA_TARGET_ARCHS "${_nvimgcodec_archs}" CACHE STRING "" FORCE)
++    elseif(DEFINED DETECTED_COMPUTE_CAP)
+         string(REPLACE "." "" _arch "${DETECTED_COMPUTE_CAP}")
+         set(CUDA_TARGET_ARCHS "${_arch}" CACHE STRING "" FORCE)
+     endif()
+-    set(BUILD_NVJPEG_EXT ON CACHE BOOL "" FORCE)
+-    set(BUILD_NVJPEG2K_EXT ON CACHE BOOL "" FORCE)
+-    set(WITH_DYNAMIC_NVJPEG OFF CACHE BOOL "" FORCE)
+-    set(WITH_DYNAMIC_NVJPEG2K OFF CACHE BOOL "" FORCE)
+     add_subdirectory(nvImageCodec EXCLUDE_FROM_ALL)
+ else()
+     message(WARNING "nvImageCodec not found - GPU image loading unavailable")
+ endif()
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index b08688c2..37d75386 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -126,14 +126,15 @@ if(MSVC)
+ else()
+     target_compile_options(lfs_core PRIVATE
+         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:-O0 -g -fno-omit-frame-pointer -DDEBUG>
+-        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:-O3 -DNDEBUG -march=native>
++        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:-O3 -DNDEBUG>
++        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>,$<BOOL:${LFS_ENABLE_NATIVE_CPU_OPTIMIZATIONS}>>:-march=native>
+         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Debug>>:-O0 -g -lineinfo --extended-lambda --expt-relaxed-constexpr>
+         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-O3 -use_fast_math --extended-lambda --expt-relaxed-constexpr>
+     )
+ endif()
+ 
+ # AVX2 support
+-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
++if(LFS_ENABLE_AVX2 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+     include(CheckCXXCompilerFlag)
+     check_cxx_compiler_flag("-mavx2" COMPILER_SUPPORTS_AVX2)
+ 
+diff --git a/src/io/CMakeLists.txt b/src/io/CMakeLists.txt
+index 1721c025..ed29ca2b 100644
+--- a/src/io/CMakeLists.txt
++++ b/src/io/CMakeLists.txt
+@@ -52,6 +52,8 @@ if(MSVC)
+ endif()
+ 
+ # SPZ library (Niantic compressed format) - MIT licensed
++find_package(ZLIB REQUIRED)
++
+ add_library(spz_lib STATIC
+         ${CMAKE_SOURCE_DIR}/external/spz/load-spz.cc
+         ${CMAKE_SOURCE_DIR}/external/spz/splat-types.cc
+@@ -269,17 +271,17 @@ target_compile_options(lfs_io PRIVATE
+ )
+ 
+ # AVX2 support for ply.cpp
+-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
++if(LFS_ENABLE_AVX2 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+     include(CheckCXXCompilerFlag)
+     check_cxx_compiler_flag("-mavx2" COMPILER_SUPPORTS_AVX2)
+ 
+-    if (COMPILER_SUPPORTS_AVX2)
++    if(COMPILER_SUPPORTS_AVX2)
+         target_compile_options(lfs_io PRIVATE
+                 $<$<COMPILE_LANGUAGE:CXX>:-mavx2 -mfma>
+         )
+         target_compile_definitions(lfs_io PRIVATE HAS_AVX2_SUPPORT)
+-    endif ()
+-endif ()
++    endif()
++endif()
+ 
+ if(NOT BUILD_PORTABLE)
+     install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/io
+diff --git a/src/visualizer/CMakeLists.txt b/src/visualizer/CMakeLists.txt
+index 7489b7bd..86a10ba3 100644
+--- a/src/visualizer/CMakeLists.txt
++++ b/src/visualizer/CMakeLists.txt
+@@ -177,6 +177,20 @@ add_library(lfs_visualizer ${LFS_VIS_LIB_TYPE}
+         gui/rmlui/elements/scene_graph_element.cpp
+ )
+ 
++set(LFS_IMGUI_BACKEND_SOURCE_DIR "" CACHE PATH "Optional directory with packaged Dear ImGui backend sources")
++if(LFS_IMGUI_BACKEND_SOURCE_DIR)
++    if(NOT EXISTS "${LFS_IMGUI_BACKEND_SOURCE_DIR}/imgui_impl_sdl3.cpp" OR
++       NOT EXISTS "${LFS_IMGUI_BACKEND_SOURCE_DIR}/imgui_impl_opengl3.cpp")
++        message(FATAL_ERROR "LFS_IMGUI_BACKEND_SOURCE_DIR must contain the packaged SDL3/OpenGL3 backend sources")
++    endif()
++
++    target_sources(lfs_visualizer PRIVATE
++        "${LFS_IMGUI_BACKEND_SOURCE_DIR}/imgui_impl_sdl3.cpp"
++        "${LFS_IMGUI_BACKEND_SOURCE_DIR}/imgui_impl_opengl3.cpp"
++    )
++    target_include_directories(lfs_visualizer PRIVATE "${LFS_IMGUI_BACKEND_SOURCE_DIR}")
++endif()
++
+ set_source_files_properties(
+         ${CMAKE_CURRENT_SOURCE_DIR}/gui/rmlui/rmlui_gl3_backend.cpp
+         PROPERTIES COMPILE_DEFINITIONS "RMLUI_GL3_CUSTOM_LOADER=<glad/glad.h>"

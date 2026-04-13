@@ -1,0 +1,130 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 514e0e0..4d5bc68 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -6,10 +6,19 @@ set(RAW_VCPKG_PATH $ENV{VCPKG_ROOT})
+ file(TO_CMAKE_PATH "${RAW_VCPKG_PATH}" VCPKG_ROOT)
+ 
+-if ("${CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
++set(LFS_USE_VCPKG OFF CACHE BOOL "Enable upstream vcpkg toolchain auto-discovery")
++
++if(LFS_USE_VCPKG AND "${CMAKE_TOOLCHAIN_FILE}" STREQUAL "" AND
++   DEFINED ENV{VCPKG_ROOT} AND NOT "$ENV{VCPKG_ROOT}" STREQUAL "" AND
++   EXISTS "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+     message(STATUS "user didn't specify CMAKE_TOOLCHAIN_FILE manually, so let's use default -> ${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
+     set(CMAKE_TOOLCHAIN_FILE "${VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake")
++elseif(LFS_USE_VCPKG AND "${CMAKE_TOOLCHAIN_FILE}" STREQUAL "")
++    message(STATUS "LFS_USE_VCPKG is ON, but VCPKG_ROOT is not usable. Continuing without vcpkg toolchain")
+ endif()
+ 
+ cmake_minimum_required(VERSION 3.30)
+@@ -66,6 +70,7 @@ option(ENABLE_CUDA_GL_INTEROP "Enable CUDA-OpenGL interoperability" ON)
+ option(BUILD_TESTS "Build tests" OFF)
+ option(BUILD_UNICODE_TEST_ONLY "Build only Unicode path test (no CUDA)" OFF)
+ option(ENABLE_ALLOCATION_PROFILING "Enable tensor allocation profiling" OFF)
++option(LFS_ENABLE_NATIVE_OPTIMIZATIONS "Enable host-specific CPU tuning flags." OFF)
+ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+ 
+ # Debug options
+diff --git a/external/CMakeLists.txt b/external/CMakeLists.txt
+index f4bbd5e..58c6c70 100644
+--- a/external/CMakeLists.txt
++++ b/external/CMakeLists.txt
+@@ -40,8 +40,6 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/nvImageCodec/CMakeLists.txt")
+         set(CUDA_TARGET_ARCHS "${_arch}" CACHE STRING "" FORCE)
+     endif()
+     set(BUILD_NVJPEG_EXT ON CACHE BOOL "" FORCE)
+     set(BUILD_NVJPEG2K_EXT ON CACHE BOOL "" FORCE)
+-    set(WITH_DYNAMIC_NVJPEG OFF CACHE BOOL "" FORCE)
+-    set(WITH_DYNAMIC_NVJPEG2K OFF CACHE BOOL "" FORCE)
+     add_subdirectory(nvImageCodec EXCLUDE_FROM_ALL)
+ else()
+     message(WARNING "nvImageCodec not found - GPU image loading unavailable")
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index e7fecfd..35dd4f4 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -126,7 +126,7 @@ if(MSVC)
+ else()
+     target_compile_options(lfs_core PRIVATE
+         $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Debug>>:-O0 -g -fno-omit-frame-pointer -DDEBUG>
+-        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:-O3 -DNDEBUG -march=native>
++        $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<CONFIG:Release>>:-O3 -DNDEBUG>
+         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Debug>>:-O0 -g -lineinfo --extended-lambda --expt-relaxed-constexpr>
+         $<$<AND:$<COMPILE_LANGUAGE:CUDA>,$<CONFIG:Release>>:-O3 -use_fast_math --extended-lambda --expt-relaxed-constexpr>
+     )
+@@ -133,7 +133,7 @@ else()
+ endif()
+ 
+ # AVX2 support
+-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
++if(LFS_ENABLE_NATIVE_OPTIMIZATIONS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+     include(CheckCXXCompilerFlag)
+     check_cxx_compiler_flag("-mavx2" COMPILER_SUPPORTS_AVX2)
+ 
+diff --git a/src/io/CMakeLists.txt b/src/io/CMakeLists.txt
+index 3e8cfd7..e138fdf 100644
+--- a/src/io/CMakeLists.txt
++++ b/src/io/CMakeLists.txt
+@@ -268,11 +268,11 @@ target_compile_options(lfs_io PRIVATE
+         $<$<CXX_COMPILER_FRONTEND_VARIANT:MSVC>:/W4>
+ )
+ 
+-# AVX2 support for ply.cpp
+-if (CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
++# AVX2 support for ply.cpp.
++if(LFS_ENABLE_NATIVE_OPTIMIZATIONS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+     include(CheckCXXCompilerFlag)
+     check_cxx_compiler_flag("-mavx2" COMPILER_SUPPORTS_AVX2)
+ 
+-    if (COMPILER_SUPPORTS_AVX2)
++    if(COMPILER_SUPPORTS_AVX2)
+         target_compile_options(lfs_io PRIVATE
+                 $<$<COMPILE_LANGUAGE:CXX>:-mavx2 -mfma>
+         )
+diff --git a/src/core/include/core/executable_path.hpp b/src/core/include/core/executable_path.hpp
+index 4fa30d0..f69f80a 100644
+--- a/src/core/include/core/executable_path.hpp
++++ b/src/core/include/core/executable_path.hpp
+@@ -160,6 +160,28 @@ namespace lfs::core {
+         return {};
+     }
+ 
++    inline std::filesystem::path findPythonStdlibDir(const std::filesystem::path& prefix) {
++        const auto lib_dir = prefix / "lib";
++        std::error_code ec;
++        if(!std::filesystem::exists(lib_dir, ec)) {
++            return {};
++        }
++
++        std::filesystem::path best_match;
++        for(const auto& entry : std::filesystem::directory_iterator(lib_dir, ec)) {
++            if(ec || !entry.is_directory(ec)) {
++                continue;
++            }
++
++            const auto name = entry.path().filename().string();
++            if(name.rfind("python3", 0) != 0) {
++                continue;
++            }
++            if(std::filesystem::exists(entry.path() / "os.py", ec)) {
++                best_match = entry.path();
++            }
++        }
++        return best_match;
++    }
++
+     inline bool isVcpkgPythonPrefix(const std::filesystem::path& triplet_dir) {
+         std::error_code ec;
+ #ifdef _WIN32
+@@ -277,8 +299,8 @@ namespace lfs::core {
+             return prefix / "tools" / "python3";
+         }
+ #else
+-        // Linux Production: exe in bin/, Python stdlib in ../lib/python3.12/
+-        if (const auto prod = exe_dir.parent_path() / "lib" / "python3.12";
++        // Linux production: exe in bin/, Python stdlib in ../lib/python3*/.
++        if(const auto prod = findPythonStdlibDir(exe_dir.parent_path());
+             std::filesystem::exists(prod)) {
+             return exe_dir.parent_path();
+         }

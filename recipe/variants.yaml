@@ -1,0 +1,40 @@
+zip_keys:
+  - [cuda_version, cuda_arch_list]
+
+cuda_version:
+  - if: linux
+    then:
+      - "12.8"
+      # - "12.9"
+      # - "13.1"
+
+cuda_arch_list:
+  - if: linux
+    then:
+      # - "8.6" # dev, quick compile your local machine arch
+      - "7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX" # CUDA 12.8
+      # - "7.5;8.6;8.9;9.0;10.0;10.3+PTX"
+      # - "8.6+PTX"
+      # - "7.5;8.6;8.9;9.0;10.0;10.3;11.0;12.0+PTX"
+
+
+c_compiler:
+  - if: linux
+    then: gcc
+
+cxx_compiler:
+  - if: linux
+    then: gxx
+
+c_stdlib:
+  - if: linux
+    then: sysroot
+
+c_stdlib_version:
+  - if: linux
+    then: "2.17"
+
+
+python:
+  # - "3.12"
+  - "3.13"

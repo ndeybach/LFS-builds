@@ -1,0 +1,114 @@
+Subject: Discover embedded Python and uv from the active environment
+
+The conda packages are not fixed to Python 3.12 and already provide uv. Resolve
+the embedded Python stdlib and executable dynamically, and prefer the existing
+environment uv binary over downloading one during configure.
+
+diff --git a/cmake/FetchUV.cmake b/cmake/FetchUV.cmake
+index bd7f36eb..665796f2 100644
+--- a/cmake/FetchUV.cmake
++++ b/cmake/FetchUV.cmake
+@@ -35,6 +35,13 @@ endif()
+ 
+ # Function to download and extract uv
+ function(fetch_uv)
++    find_program(SYSTEM_UV_PATH uv)
++    if(SYSTEM_UV_PATH)
++        message(STATUS "FetchUV: Using system uv at ${SYSTEM_UV_PATH}")
++        set(UV_BINARY_PATH "${SYSTEM_UV_PATH}" PARENT_SCOPE)
++        return()
++    endif()
++
+     # Check if already downloaded
+     if(EXISTS "${UV_BINARY_PATH}")
+         message(STATUS "FetchUV: uv ${UV_VERSION} already available")
+diff --git a/src/core/include/core/executable_path.hpp b/src/core/include/core/executable_path.hpp
+index 5e3e1bf3..3d6835bd 100644
+--- a/src/core/include/core/executable_path.hpp
++++ b/src/core/include/core/executable_path.hpp
+@@ -156,13 +156,61 @@ namespace lfs::core {
+         return {};
+     }
+ 
++    inline std::filesystem::path findPythonStdlibDir(const std::filesystem::path& prefix) {
++        const auto lib_dir = prefix / "lib";
++        std::error_code ec;
++        if(!std::filesystem::exists(lib_dir, ec)) {
++            return {};
++        }
++
++        for(std::filesystem::directory_iterator it(lib_dir, ec), end; !ec && it != end; it.increment(ec)) {
++            std::error_code dir_ec;
++            if(!it->is_directory(dir_ec) || dir_ec) {
++                continue;
++            }
++
++            const auto name = it->path().filename().string();
++            if(name.rfind("python3", 0) != 0) {
++                continue;
++            }
++            std::error_code stdlib_ec;
++            if(std::filesystem::exists(it->path() / "os.py", stdlib_ec) && !stdlib_ec) {
++                return it->path();
++            }
++        }
++
++        return {};
++    }
++
++    inline std::filesystem::path findEmbeddedPythonExecutable(const std::filesystem::path& prefix) {
++        const auto tools_dir = prefix / "tools" / "python3";
++        std::error_code ec;
++        if(!std::filesystem::exists(tools_dir, ec)) {
++            return {};
++        }
++
++        for(std::filesystem::directory_iterator it(tools_dir, ec), end; !ec && it != end; it.increment(ec)) {
++            std::error_code file_ec;
++            if((!it->is_regular_file(file_ec) && !it->is_symlink(file_ec)) || file_ec) {
++                continue;
++            }
++
++            const auto name = it->path().filename().string();
++            if(name.rfind("python3", 0) == 0) {
++                return it->path();
++            }
++        }
++
++        return {};
++    }
++
+     inline bool isVcpkgPythonPrefix(const std::filesystem::path& triplet_dir) {
+         std::error_code ec;
+ #ifdef _WIN32
+         return std::filesystem::exists(triplet_dir / "tools" / "python3" / "python.exe", ec);
+ #else
+-        return std::filesystem::exists(triplet_dir / "tools" / "python3" / "python3.12", ec) &&
+-               std::filesystem::exists(triplet_dir / "lib" / "python3.12", ec);
++        return !findEmbeddedPythonExecutable(triplet_dir).empty() &&
++               !findPythonStdlibDir(triplet_dir).empty();
+ #endif
+     }
+ 
+@@ -276,9 +324,9 @@ namespace lfs::core {
+             return prefix / "tools" / "python3";
+         }
+ #else
+-        // Linux Production: exe in bin/, Python stdlib in ../lib/python3.12/
+-        if (const auto prod = exe_dir.parent_path() / "lib" / "python3.12";
+-            std::filesystem::exists(prod)) {
++        // Linux production: exe in bin/, Python stdlib in ../lib/python3*/.
++        if(const auto prod = findPythonStdlibDir(exe_dir.parent_path());
++           std::filesystem::exists(prod)) {
+             return exe_dir.parent_path();
+         }
+ 
+@@ -334,7 +382,7 @@ namespace lfs::core {
+             return p;
+ 
+         if (const auto prefix = findVcpkgPrefix(exe_dir); !prefix.empty()) {
+-            if (const auto p = prefix / "tools" / "python3" / "python3.12"; std::filesystem::exists(p))
++            if (const auto p = findEmbeddedPythonExecutable(prefix); !p.empty())
+                 return p;
+         }
+ #endif

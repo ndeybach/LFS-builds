@@ -1,0 +1,146 @@
+Subject: Fix HiDPI rendering paths that mixed window and framebuffer units
+
+RML blits and viewport sub-region rendering were using logical window sizes in
+OpenGL viewport and scissor calculations. Scale those paths to framebuffer
+pixels so Wayland and other HiDPI backends render the full UI correctly.
+
+diff --git a/src/visualizer/gui/rmlui/rml_fbo.cpp b/src/visualizer/gui/rmlui/rml_fbo.cpp
+index 53f7efd5..925e878b 100644
+--- a/src/visualizer/gui/rmlui/rml_fbo.cpp
++++ b/src/visualizer/gui/rmlui/rml_fbo.cpp
+@@ -243,19 +243,35 @@ namespace lfs::vis::gui {
+             glGetIntegerv(GL_SCISSOR_BOX, prev_scissor_box);
+         glGetIntegerv(GL_VIEWPORT, prev_viewport);
+ 
+-        glViewport(static_cast<GLint>(x),
+-                   screen_h - static_cast<GLint>(y + h),
+-                   static_cast<GLsizei>(w),
+-                   static_cast<GLsizei>(h));
++        const float scale_x = screen_w > 0
++                                  ? static_cast<float>(prev_viewport[2]) / static_cast<float>(screen_w)
++                                  : 1.0f;
++        const float scale_y = screen_h > 0
++                                  ? static_cast<float>(prev_viewport[3]) / static_cast<float>(screen_h)
++                                  : 1.0f;
++
++        const GLint scaled_x = static_cast<GLint>(x * scale_x + 0.5f);
++        const GLint scaled_y = static_cast<GLint>(y * scale_y + 0.5f);
++        const GLsizei scaled_w = static_cast<GLsizei>(std::max(1.0f, w * scale_x));
++        const GLsizei scaled_h = static_cast<GLsizei>(std::max(1.0f, h * scale_y));
++        const GLint scaled_clip_x1 = static_cast<GLint>(clip_x1 * scale_x + 0.5f);
++        const GLint scaled_clip_y1 = static_cast<GLint>(clip_y1 * scale_y + 0.5f);
++        const GLint scaled_clip_x2 = static_cast<GLint>(clip_x2 * scale_x + 0.5f);
++        const GLint scaled_clip_y2 = static_cast<GLint>(clip_y2 * scale_y + 0.5f);
++
++        glViewport(scaled_x,
++                   prev_viewport[3] - (scaled_y + scaled_h),
++                   scaled_w,
++                   scaled_h);
+ 
+         glEnable(GL_BLEND);
+         glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+         glDisable(GL_DEPTH_TEST);
+         glEnable(GL_SCISSOR_TEST);
+-        glScissor(static_cast<GLint>(clip_x1),
+-                  screen_h - static_cast<GLint>(clip_y2),
+-                  static_cast<GLsizei>(clip_x2 - clip_x1),
+-                  static_cast<GLsizei>(clip_y2 - clip_y1));
++        glScissor(scaled_clip_x1,
++                  prev_viewport[3] - scaled_clip_y2,
++                  std::max(1, scaled_clip_x2 - scaled_clip_x1),
++                  std::max(1, scaled_clip_y2 - scaled_clip_y1));
+ 
+         glUseProgram(blit_program_);
+         glActiveTexture(GL_TEXTURE0);
+diff --git a/src/visualizer/rendering/rendering_manager_frame.cpp b/src/visualizer/rendering/rendering_manager_frame.cpp
+index f28f7fd0..ef8fbe81 100644
+--- a/src/visualizer/rendering/rendering_manager_frame.cpp
++++ b/src/visualizer/rendering/rendering_manager_frame.cpp
+@@ -14,6 +14,7 @@
+ #include "training/trainer.hpp"
+ #include "training/training_manager.hpp"
+ #include <glad/glad.h>
++#include <algorithm>
+ #include <optional>
+ #include <shared_mutex>
+ 
+@@ -52,11 +53,31 @@ namespace lfs::vis {
+         }
+ 
+         glm::ivec2 current_size = context.viewport.windowSize;
++        Viewport render_viewport = context.viewport;
++        std::optional<ViewportRegion> render_viewport_region;
++        float viewport_scale_x = 1.0f;
++        float viewport_scale_y = 1.0f;
++        if (context.viewport.windowSize.x > 0 && context.viewport.windowSize.y > 0 &&
++            context.viewport.frameBufferSize.x > 0 && context.viewport.frameBufferSize.y > 0) {
++            viewport_scale_x = static_cast<float>(context.viewport.frameBufferSize.x) /
++                               static_cast<float>(context.viewport.windowSize.x);
++            viewport_scale_y = static_cast<float>(context.viewport.frameBufferSize.y) /
++                               static_cast<float>(context.viewport.windowSize.y);
++        }
+         if (context.viewport_region) {
++            render_viewport_region = ViewportRegion{
++                .x = context.viewport_region->x * viewport_scale_x,
++                .y = context.viewport_region->y * viewport_scale_y,
++                .width = context.viewport_region->width * viewport_scale_x,
++                .height = context.viewport_region->height * viewport_scale_y,
++            };
+             current_size = glm::ivec2(
+-                static_cast<int>(context.viewport_region->width),
+-                static_cast<int>(context.viewport_region->height));
++                std::max(1, static_cast<int>(render_viewport_region->width + 0.5f)),
++                std::max(1, static_cast<int>(render_viewport_region->height + 0.5f)));
++        } else if (render_viewport.frameBufferSize.x > 0 && render_viewport.frameBufferSize.y > 0) {
++            current_size = render_viewport.frameBufferSize;
+         }
++        render_viewport.windowSize = current_size;
+ 
+         if (current_size.x <= 0 || current_size.y <= 0) {
+             LOG_TRACE("Skipping render - invalid viewport size: {}x{}", current_size.x, current_size.y);
+@@ -120,18 +141,18 @@ namespace lfs::vis {
+             dirty_mask_.fetch_or(required_dirty, std::memory_order_relaxed);
+         }
+ 
+-        glViewport(0, 0, context.viewport.frameBufferSize.x, context.viewport.frameBufferSize.y);
++        glViewport(0, 0, render_viewport.frameBufferSize.x, render_viewport.frameBufferSize.y);
+ 
+         const auto& shell_bg = theme().menu_background();
+         glClearColor(shell_bg.x, shell_bg.y, shell_bg.z, 1.0f);
+         glClear(GL_COLOR_BUFFER_BIT);
+ 
+-        if (context.viewport_region) {
+-            const GLint x = static_cast<GLint>(context.viewport_region->x);
+-            const GLint y = context.viewport.frameBufferSize.y -
+-                            static_cast<GLint>(context.viewport_region->y + context.viewport_region->height);
+-            const GLsizei w = static_cast<GLsizei>(context.viewport_region->width);
+-            const GLsizei h = static_cast<GLsizei>(context.viewport_region->height);
++        if (render_viewport_region) {
++            const GLint x = static_cast<GLint>(render_viewport_region->x);
++            const GLint y = render_viewport.frameBufferSize.y -
++                            static_cast<GLint>(render_viewport_region->y + render_viewport_region->height);
++            const GLsizei w = static_cast<GLsizei>(render_viewport_region->width);
++            const GLsizei h = static_cast<GLsizei>(render_viewport_region->height);
+             glViewport(x, y, w, h);
+             glScissor(x, y, w, h);
+             glEnable(GL_SCISSOR_TEST);
+@@ -148,8 +169,8 @@ namespace lfs::vis {
+              .split_view_service = split_view_service_,
+              .render_count = render_count_}};
+         const auto frame_result = frame_coordinator.execute(
+-            {.viewport = context.viewport,
+-             .viewport_region = context.viewport_region,
++            {.viewport = render_viewport,
++             .viewport_region = render_viewport_region ? &*render_viewport_region : nullptr,
+              .scene_manager = scene_manager,
+              .model = model,
+              .render_lock_held = render_lock.has_value(),
+@@ -169,7 +190,7 @@ namespace lfs::vis {
+             lfs::core::Tensor::trim_memory_pool();
+         }
+ 
+-        if (context.viewport_region) {
++        if (render_viewport_region) {
+             glDisable(GL_SCISSOR_TEST);
+         }
+ 

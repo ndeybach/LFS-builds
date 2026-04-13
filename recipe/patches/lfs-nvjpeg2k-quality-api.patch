@@ -1,0 +1,22 @@
+--- a/external/nvImageCodec/extensions/nvjpeg2k/cuda_encoder.cpp
++++ b/external/nvImageCodec/extensions/nvjpeg2k/cuda_encoder.cpp
+@@ -526,7 +526,8 @@
+                         plugin_id_,
+                         "Q-factor is not supported with this version of nvjpeg2k, please update it.");
+                     NVIMGCODEC_LOG_DEBUG(framework_, plugin_id_, " - default encoding - using PSNR: 50");
+-                    XM_CHECK_NVJPEG2K(nvjpeg2kEncodeParamsSetQuality(encode_params.get(), 50));
++                    XM_CHECK_NVJPEG2K(
++                        nvjpeg2kEncodeParamsSpecifyQuality(encode_params.get(), NVJPEG2K_QUALITY_TYPE_TARGET_PSNR, 50));
+                 } else if (image_info.color_spec == NVIMGCODEC_COLORSPEC_SRGB && encode_config.mct_mode == 0) {
+                     NVIMGCODEC_LOG_INFO(framework_, plugin_id_, " Q-factor cannot be used if input color space is SRGB and output is not Y or SYCC.");
+                     if (encode_config.rsiz == 0x4000) { // ht, psnr will not work
+@@ -546,7 +547,8 @@
+             } else if (params->quality_type == NVIMGCODEC_QUALITY_TYPE_PSNR) {
+                 NVIMGCODEC_LOG_DEBUG(framework_, plugin_id_, " - encoding with target PSNR: " << params->quality_value);
+                 if (!is_specify_quality_supported) {
+-                    XM_CHECK_NVJPEG2K(nvjpeg2kEncodeParamsSetQuality(encode_params.get(), params->quality_value));
++                    XM_CHECK_NVJPEG2K(nvjpeg2kEncodeParamsSpecifyQuality(
++                        encode_params.get(), NVJPEG2K_QUALITY_TYPE_TARGET_PSNR, params->quality_value));
+                 } else {
+                     XM_CHECK_NVJPEG2K(nvjpeg2kEncodeParamsSpecifyQuality(encode_params.get(), NVJPEG2K_QUALITY_TYPE_TARGET_PSNR, params->quality_value));
+                 }

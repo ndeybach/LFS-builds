@@ -1,0 +1,65 @@
+--- a/src/rendering/point_cloud_renderer.hpp
++++ b/src/rendering/point_cloud_renderer.hpp
+@@ -64,6 +64,7 @@ namespace lfs::rendering {
+     private:
+         Result<void> createCubeGeometry();
+         static Tensor extractRGBFromSH(const Tensor& shs);
++        Tensor preparePointCloudColors(const lfs::core::PointCloud& point_cloud);
+ 
+         // Core rendering implementation (shared by both overloads)
+         Result<void> renderInternal(const Tensor& positions,
+@@ -93,6 +94,11 @@ namespace lfs::rendering {
+         // Cached buffer to avoid per-frame allocation
+         Tensor interleaved_cache_;
+ 
++        // Cache normalized point cloud colors so uint8 scene data does not trigger
++        // a render-thread dtype conversion on CUDA every frame.
++        Tensor normalized_color_cache_;
++        const void* normalized_color_cache_source_ = nullptr;
++
+ #ifdef CUDA_GL_INTEROP_ENABLED
+         std::optional<CudaGLInteropBuffer> interop_buffer_;
+         size_t interop_buffer_size_ = 0;
+--- a/src/rendering/point_cloud_renderer.cpp
++++ b/src/rendering/point_cloud_renderer.cpp
+@@ -113,6 +113,28 @@ namespace lfs::rendering {
+         return colors.clamp(0.0f, 1.0f);
+     }
+ 
++    Tensor PointCloudRenderer::preparePointCloudColors(const lfs::core::PointCloud& point_cloud) {
++        const auto& colors = point_cloud.colors;
++        if (!colors.is_valid() || colors.numel() == 0 ||
++            colors.dtype() != lfs::core::DataType::UInt8) {
++            return colors;
++        }
++
++        const void* const source_ptr = colors.data_ptr();
++        if (normalized_color_cache_.is_valid() && normalized_color_cache_source_ == source_ptr) {
++            return normalized_color_cache_;
++        }
++
++        const Tensor colors_cpu = colors.device() == lfs::core::Device::CPU
++                                      ? colors.contiguous()
++                                      : colors.cpu().contiguous();
++        normalized_color_cache_ = (colors_cpu.to(lfs::core::DataType::Float32) / 255.0f)
++                                      .cuda()
++                                      .contiguous();
++        normalized_color_cache_source_ = source_ptr;
++        return normalized_color_cache_;
++    }
++
+     Result<void> PointCloudRenderer::render(const lfs::core::SplatData& splat_data,
+                                             const glm::mat4& view,
+                                             const glm::mat4& projection,
+@@ -146,10 +164,7 @@ namespace lfs::rendering {
+             return {};
+ 
+         const auto& positions = point_cloud.means;
+-        auto colors = point_cloud.colors;
+-        if (colors.dtype() == lfs::core::DataType::UInt8) {
+-            colors = colors.to(lfs::core::DataType::Float32) / 255.0f;
+-        }
++        const auto colors = preparePointCloudColors(point_cloud);
+ 
+         return renderInternal(positions, colors, view, projection, voxel_size, background_color,
+                               model_transforms, transform_indices, equirectangular, crop_params);

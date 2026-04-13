@@ -1,0 +1,16 @@
+Subject: Prevent transient overlays from restoring stale ImGui geometry
+
+These overlay windows are recreated by the app and should not reuse persisted
+imgui.ini placement or size state from earlier sessions.
+
+diff --git a/src/python/lfs_plugins/overlays/__init__.py b/src/python/lfs_plugins/overlays/__init__.py
+--- a/src/python/lfs_plugins/overlays/__init__.py
++++ b/src/python/lfs_plugins/overlays/__init__.py
+@@ -39,6 +39,7 @@ _OVERLAY_FLAGS = (
+      | lf.ui.UILayout.WindowFlags.NoScrollbar
+      | lf.ui.UILayout.WindowFlags.NoInputs
+      | lf.ui.UILayout.WindowFlags.NoBackground
++    | lf.ui.UILayout.WindowFlags.NoSavedSettings
+      | lf.ui.UILayout.WindowFlags.NoFocusOnAppearing
+      | lf.ui.UILayout.WindowFlags.NoBringToFrontOnFocus
+  )

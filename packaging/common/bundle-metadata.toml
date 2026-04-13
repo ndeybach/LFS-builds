@@ -1,0 +1,54 @@
+# Compatibility-sensitive application identity.
+# Change these only when you explicitly want to rename the desktop/AppStream/
+# Flatpak identity and accept the downstream consequences.
+app_id = "io.lichtfeldstudio.lichtfeldstudio"
+desktop_file = "io.lichtfeldstudio.lichtfeldstudio.desktop"
+metainfo_file = "io.lichtfeldstudio.lichtfeldstudio.metainfo.xml"
+icon_name = "io.lichtfeldstudio.lichtfeldstudio"
+
+# Package identities used inside package metadata.
+conda_package_name = "lichtfeld-studio"
+native_package_name = "lichtfeld-studio"
+
+# User-facing product naming and descriptive metadata.
+name = "LichtFeld Studio"
+summary = "The modular workstation for 3D Gaussian Splatting"
+desktop_comment = "Train, inspect, edit, automate, and export 3D Gaussian Splatting scenes from a single native application."
+description_intro = "Train, inspect, edit, automate, and export 3D Gaussian Splatting scenes from a single native application."
+description_details = "LichtFeld Studio lets you train new scenes from COLMAP datasets, resume checkpoints, inspect reconstructions in real time, edit gaussian selections, extend the app with Python plugins, and automate workflows through MCP and embedded Python."
+
+# Executable/runtime layout.
+executable = "LichtFeld-Studio"
+icon_svg_relpath = "share/LichtFeld-Studio/assets/icon/icon.svg"
+icon_png_relpath = "share/LichtFeld-Studio/assets/lichtfeld-icon.png"
+app_arch = "x86_64"
+target_lib_subdir = "x86_64-linux"
+
+# Licensing, URLs, and publisher metadata.
+metadata_license = "CC0-1.0"
+project_license = "GPL-3.0-or-later"
+homepage_url = "https://github.com/MrNeRF/LichtFeld-Studio"
+bugtracker_url = "https://github.com/MrNeRF/LichtFeld-Studio/issues"
+developer_id = "io.lichtfeldstudio"
+developer_name = "LichtFeld Studio Contributors"
+maintainer = "Nils Deybach <68770774+ndeybach@users.noreply.github.com>"
+vendor = "LichtFeld Studio Contributors"
+
+# Desktop/AppStream classification.
+desktop_categories = "Graphics;3DGraphics;"
+desktop_keywords = "Gaussian Splatting;NeRF;3D;COLMAP;CUDA;"
+
+# Artifact naming and packaging behavior.
+appimage_name = "LichtFeld-Studio"
+native_package_release_offset = "0"
+
+# Flatpak-specific metadata.
+flatpak_runtime = "org.freedesktop.Platform"
+flatpak_runtime_version = "24.08"
+flatpak_sdk = "org.freedesktop.Sdk"
+flatpak_branch = "stable"
+
+# Runtime environment exported by generated launchers.
+runtime_env = [
+  "SDL_VIDEO_WAYLAND_SCALE_TO_DISPLAY=1",
+]

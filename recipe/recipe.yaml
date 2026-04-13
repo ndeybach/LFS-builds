@@ -1,0 +1,255 @@
+schema_version: 1
+
+context:
+  # Default (active when: `git_rev: ""`): build from the tagged release tarball matching `version`.
+
+  # To build an arbitrary upstream commit instead, set git_rev to a commit hash:
+  #   git_rev: "<full-commit-hash>"
+
+  version: "0.5.1"
+  # git_rev: "ed0d24dfdbdc09cd9f1c7c5fe627154a619cf7cb"
+  git_rev: ""
+
+  vcpkg_rev: "c3867e714dd3a51c272826eea77267876517ed99"
+  rmlui_version: "6.1"
+  lunasvg_version: "3.5.0"
+  build_number: 0
+  # cuda_arch_list: "7.5;8.6;8.9;9.0;10.0;10.3;11.0;12.0+PTX" # "7.5;8.6;8.9;9.0;10.0;10.3;11.0;12.0+PTX"
+  enable_native_cpu_optimizations: false
+  enable_avx2: true
+  build_nvjpeg_ext: true
+  build_nvjpeg2k_ext: true
+  build_nvtiff_ext: true
+  cuda_mode: manual
+  cuda_build_string: cu${{ cuda_version | version_to_buildstring }}
+  source_build_string: ${{ "tag" if git_rev == "" else "g" + git_rev[0:7] }}
+
+recipe:
+  name: lichtfeld-studio-split
+  version: ${{ version }}
+
+source:
+  - if: git_rev != ""
+    then:
+      git: https://github.com/MrNeRF/LichtFeld-Studio.git
+      rev: ${{ git_rev }}
+      submodules: true
+      target_directory: lfs_src
+      patches:
+        - patches/lfs-conda-buildsystem.patch
+        - patches/lfs-python-runtime-discovery.patch
+        - patches/lfs-hidpi-rendering.patch
+        - patches/lfs-nvjpeg2k-quality-api.patch
+        - patches/lfs-point-cloud-color-render-fallback.patch
+  - if: git_rev == ""
+    then:
+      git: https://github.com/MrNeRF/LichtFeld-Studio.git
+      tag: ${{ "v" + version }}
+      submodules: true
+      target_directory: lfs_src
+      patches:
+        - patches/lfs-conda-buildsystem.patch
+        - patches/lfs-python-runtime-discovery.patch
+        - patches/lfs-hidpi-rendering.patch
+        - patches/lfs-nvjpeg2k-quality-api.patch
+        - patches/lfs-point-cloud-color-render-fallback.patch
+  - url: https://github.com/microsoft/vcpkg/archive/${{ vcpkg_rev }}.tar.gz
+    sha256: 3404f01467287d1e36b513c7dfd9a544309ad0d05d4efeafffa7965c9c46f78e
+    target_directory: vcpkg_src
+    patches:
+      - patches/vcpkg-imgui-backends.patch
+      - patches/vcpkg-libsystemd-system-python.patch
+      - patches/vcpkg-tool-meson-system-meson.patch
+
+build:
+  number: ${{ build_number }}
+  skip:
+    - not linux
+
+outputs:
+  - package:
+      name: lichtfeld-studio-vcpkg-deps
+      version: ${{ version }}
+    build:
+      number: ${{ build_number }}
+      string: ${{ cuda_build_string }}_${{ source_build_string }}_h${{ hash }}_${{ build_number }}
+      script:
+        file: build.sh
+        env:
+          LFS_OUTPUT: vcpkg
+    requirements:
+      build:
+        - ${{ compiler('c') }}
+        - ${{ compiler('cxx') }}
+        - ${{ stdlib('c') }}
+        - autoconf
+        - autoconf-archive
+        - automake
+        - cmake >=3.30
+        - libtool
+        - meson
+        - ninja
+        - pkg-config
+        - if: linux
+          then: libgomp
+      host:
+        - python
+        - jinja2
+        - freetype
+        - libgl-devel
+        - libopengl-devel
+        - sdl3
+    tests:
+      - script:
+          - test -d "$PREFIX/opt/lfs-vcpkg"
+          - test -f "$PREFIX/opt/lfs-vcpkg/lib/libimgui.a"
+          - test -f "$PREFIX/opt/lfs-vcpkg/lib/libimplot.a"
+          - test -f "$PREFIX/opt/lfs-vcpkg/lib/librmlui.a"
+          - test -f "$PREFIX/opt/lfs-vcpkg/lib/liblunasvg.a"
+          - test ! -d "$PREFIX/opt/lfs-vcpkg/tools"
+          - test -d "$PREFIX/opt/lfs-vcpkg/share/imgui"
+          - test -d "$PREFIX/opt/lfs-vcpkg/share/implot"
+          - test -d "$PREFIX/opt/lfs-vcpkg/share/rmlui"
+          - test -d "$PREFIX/opt/lfs-vcpkg/share/lunasvg"
+          - test -f "$PREFIX/opt/lfs-vcpkg/share/imgui-backends/imgui_impl_sdl3.cpp"
+          - test -f "$PREFIX/opt/lfs-vcpkg/share/imgui-backends/imgui_impl_opengl3.cpp"
+    about:
+      homepage: https://github.com/MrNeRF/LichtFeld-Studio
+      repository: https://github.com/MrNeRF/LichtFeld-Studio
+      summary: Private static fallback dependency bundle for LichtFeld Studio.
+      license: MIT AND Zlib AND Apache-2.0
+      license_file:
+        - vcpkg_installed/x64-linux-static-release/share/args/copyright
+        - vcpkg_installed/x64-linux-static-release/share/imgui/copyright
+        - vcpkg_installed/x64-linux-static-release/share/implot/copyright
+        - vcpkg_installed/x64-linux-static-release/share/rmlui/copyright
+        - vcpkg_installed/x64-linux-static-release/share/lunasvg/copyright
+
+  - package:
+      name: lichtfeld-studio
+      version: ${{ version }}
+    build:
+      number: ${{ build_number }}
+      string: ${{ cuda_build_string }}_${{ source_build_string }}_h${{ hash }}_${{ build_number }}
+      script:
+        file: build.sh
+        env:
+          LFS_OUTPUT: app
+          LFS_CUDA_ARCH_LIST: ${{ cuda_arch_list }}
+          LFS_ENABLE_NATIVE_CPU_OPTIMIZATIONS: ${{ "ON" if enable_native_cpu_optimizations else "OFF" }}
+          LFS_ENABLE_AVX2: ${{ "ON" if enable_avx2 else "OFF" }}
+          LFS_BUILD_NVJPEG_EXT: ${{ "ON" if build_nvjpeg_ext else "OFF" }}
+          LFS_BUILD_NVJPEG2K_EXT: ${{ "ON" if build_nvjpeg2k_ext else "OFF" }}
+          LFS_BUILD_NVTIFF_EXT: ${{ "ON" if build_nvtiff_ext else "OFF" }}
+    requirements:
+      build:
+        - ${{ compiler('c') }}
+        - ${{ compiler('cxx') }}
+        - ${{ stdlib('c') }}
+        - cuda-nvcc ${{ cuda_version }}.*
+        - cmake >=3.30
+        - ninja
+        - pkg-config
+        - if: linux
+          then: libgomp
+      host:
+        - python
+        - jinja2
+        - uv
+        - nanobind
+        - glad
+        - sdl3
+        - glm
+        - nativefiledialog-extended
+        - nlohmann_json
+        - spdlog
+        - freetype
+        - libwebp
+        - zlib
+        - libarchive
+        - openimageio
+        - openssl
+        - openusd >=26.03 # needs 3DGS usd headers
+        - assimp
+        - ffmpeg
+        - tbb-devel
+        - libboost-devel
+        - libgl-devel
+        - libopengl-devel
+        - libglu
+        - xorg-libx11
+        - xorg-libxext
+        - xorg-libxau
+        - xorg-libxdmcp
+        - xorg-libxfixes
+        - xorg-libxrender
+        - xorg-libice
+        - xorg-libsm
+        - libxcb
+        - cuda-cudart-dev
+        - cuda-libraries-dev
+        - cuda-nvtx-dev
+        - cuda-driver-dev
+        - libcurand-dev
+        - libnvjpeg2k-dev
+        - libnvtiff-dev
+        - cuda-version ==${{ cuda_version }}
+        - ${{ pin_subpackage('lichtfeld-studio-vcpkg-deps', exact=True) }}
+      ignore_run_exports:
+        by_name:
+          - cuda-nvtx
+          - libglu
+      run:
+        - python
+        - uv
+        - __cuda
+        - cuda-version ==${{ cuda_version }}
+        - cuda-cudart
+        - libcurand
+        - libnvjpeg
+        - libnvjpeg2k0
+        - libnvtiff0
+        - sdl3
+        - xorg-libx11
+        - xorg-libxext
+        - xorg-libxau
+        - xorg-libxdmcp
+        - xorg-libxfixes
+        - xorg-libxrender
+        - xorg-libice
+        - xorg-libsm
+        - libxcb
+      run_exports:
+        - ${{ pin_subpackage('lichtfeld-studio', upper_bound='x.x') }}
+    tests:
+      - script:
+          - test -x "$PREFIX/bin/LichtFeld-Studio"
+          - test -d "$PREFIX/share/LichtFeld-Studio"
+          - test ! -e "$PREFIX/lib/liblfs_visualizer.a"
+          - test ! -d "$PREFIX/include/visualizer"
+          - test ! -d "$PREFIX/share/doc/LichtFeld-Studio"
+          - test -d "$PREFIX/lib/python/lfs_plugins"
+          - test -f "$PREFIX/lib/python/_lfs_panel_contract.py"
+          - ls "$PREFIX/lib/python"/lichtfeld*.so >/dev/null
+          - ls "$PREFIX/lib"/liblfs_core.so* >/dev/null
+          - ls "$PREFIX/lib"/liblfs_python_runtime.so* >/dev/null
+          - ls "$PREFIX/lib"/liblfs_rmlui.so* >/dev/null
+          - test -d "$PREFIX/lib/extensions"
+    about:
+      homepage: https://github.com/MrNeRF/LichtFeld-Studio
+      repository: https://github.com/MrNeRF/LichtFeld-Studio
+      summary: Native workstation for training, inspecting, editing, and exporting 3D Gaussian Splatting scenes.
+      license: GPL-3.0-or-later AND Apache-2.0 AND BSD-3-Clause AND MIT AND ISC AND Zlib
+      license_file:
+        - lfs_src/LICENSE
+        - lfs_src/THIRD_PARTY_LICENSES.md
+        - lfs_src/external/OpenMesh/LICENSE
+        - lfs_src/external/spz/LICENSE
+        - lfs_src/external/zep/LICENSE
+        - lfs_src/external/nvImageCodec/LICENSE.txt
+        - lfs_src/external/nvImageCodec/external/NVTX/LICENSE.txt
+        - lfs_src/external/libvterm/LICENSE
+        
+extra:
+  recipe-maintainers:
+    - ndeybach
